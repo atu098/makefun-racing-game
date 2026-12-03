@@ -1,58 +1,16 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aurora Ring GP — a tiny circuit racer</title>
+<title>Aurora Ring GP — top-down circuit racing</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<canvas id="game"></canvas>
-
-<div id="hud-top-left" class="hud-card">
-  <div id="hud-pos">—</div>
-  <div id="hud-lap">LAP 1 / 3</div>
-</div>
-<div id="hud-times" class="hud-card"></div>
-<div id="hud-speed" class="hud-card">0<small> km/h</small></div>
-<div id="banner"></div>
-
-<div id="touch-controls">
-  <div class="touch-cluster">
-    <button id="btn-left" aria-label="Steer left">◀</button>
-    <button id="btn-right" aria-label="Steer right">▶</button>
-  </div>
-  <div class="touch-cluster">
-    <button id="btn-brake" aria-label="Brake">BRAKE</button>
-    <button id="btn-gas" aria-label="Accelerate">GAS</button>
-  </div>
-</div>
-
-<div id="title-screen" class="overlay">
-  <div class="panel">
-    <h1>AURORA RING <span>GP</span></h1>
-    <p class="tagline">Three laps of a sunset coastal circuit. Six cars. One winner.</p>
-    <p class="howto">
-      Drive with <b>↑ ↓ ← →</b> or <b>WASD</b> · <b>Space</b> handbrake for the tight corners ·
-      brake early for the hairpin, stay off the grass, and chase the chequered flag.
-    </p>
-    <button id="start-btn">START RACE</button>
-    <p class="fineprint">You start fourth on the grid. Best lap wins bragging rights.</p>
-  </div>
-</div>
-
-<div id="results-screen" class="overlay hidden">
-  <div class="panel">
-    <h2>RESULTS</h2>
-    <table>
-      <thead><tr><th>#</th><th>Driver</th><th>Total</th><th>Best lap</th></tr></thead>
-      <tbody id="results-body"></tbody>
-    </table>
-    <p class="fineprint">Press <b>R</b> or tap below to race again.</p>
-    <button id="again-btn" onclick="location.reload()">RACE AGAIN</button>
-  </div>
-</div>
-
+<main id="wrap">
+  <canvas id="game" width="1280" height="960"></canvas>
+  <p id="hint">Aurora Ring GP · Arrow keys / WASD to drive · Space handbrake · Enter to start</p>
+</main>
 <script type="module" src="src/main.js"></script>
 </body>
 </html>

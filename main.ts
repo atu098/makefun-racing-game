@@ -1,12 +1,13 @@
 // Aurora Ring GP — hand-in program (Node 22, standard library only).
+// The game is this directory's game/ folder: a top-down circuit racer of plain
+// static files a desktop browser loads offline (game/index.html and its ES
+// modules, no library and no network request), and this program hands it in.
+// It copies game/ and screenshots/ from beside this file to /output and writes
+// /output/dossier.json, the summary the judge reads, with the vendored
+// make.fun library. The race itself — three laps, six cars, a hairpin that
+// rewards braking early — lives entirely under game/src/.
 //
-// The game is this directory's game/ folder: plain static files a desktop browser
-// loads offline (game/index.html and its ES modules, no library, no network
-// request). This program hands the entry in: it copies game/ and screenshots/
-// from beside this file to /output and writes /output/dossier.json, the summary
-// the judge reads, with the vendored make.fun library in vendor/makefun-game.ts.
-//
-// Serve the game locally with `node serve.ts`, then open http://localhost:8080.
+// Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
@@ -41,6 +42,7 @@ try {
     join(out, 'dossier.json'),
     buildDossier(out, caps),
   );
+  console.log('Aurora Ring GP handed in: game, screenshots and dossier are in ' + out);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The

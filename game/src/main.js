@@ -1,190 +1,244 @@
-// main.js — boots Aurora Ring GP: owns the canvas, the camera, the HUD and
-// the frame loop, and wires the track, cars, race and input together.
-//
-// Screenshot scenes: opening the page with ?scene=grid|race|finish|results
-// sets up that exact moment of a race and holds it (the game's own photo
-// mode), so the screenshots in the entry are real frames of this code.
+// main.js — Aurora Ring GP's race control: the state machine (title,
+// countdown, racing, finishing, results), the game loop, lap and timing
+// bookkeeping, and the deterministic ?shot= scenes used to take the entry's
+// screenshots in a real browser.
 
-import { drawTrack, drawMinimap, pointAt, track } from './track.js';
-import { drawCar, drawSkids } from './car.js';
-import { Race, TOTAL_LAPS, formatTime } from './race.js';
-import { initInput, readControls, restartPressed } from './input.js';
+import { buildTrack, sampleAt } from './track.js';
+import { DRIVERS, makeCar, drivePlayer, driveAI, updateProgress, raceDistance, collide } from './cars.js';
+import { createInput } from './input.js';
+import { createAudio } from './audio.js';
+import { createRenderer, VIEW_W, VIEW_H } from './render.js';
 
+const TOTAL_LAPS = 3;
 const canvas = document.getElementById('game');
+canvas.width = VIEW_W;
+canvas.height = VIEW_H;
 const ctx = canvas.getContext('2d');
-const hud = {
-  pos: document.getElementById('hud-pos'),
-  lap: document.getElementById('hud-lap'),
-  speed: document.getElementById('hud-speed'),
-  times: document.getElementById('hud-times'),
-  banner: document.getElementById('banner'),
-  title: document.getElementById('title-screen'),
-  results: document.getElementById('results-screen'),
-  resultsBody: document.getElementById('results-body'),
+
+const track = buildTrack();
+const renderer = createRenderer(track);
+const audio = createAudio();
+
+const state = {
+  mode: 'title',
+  track,
+  totalLaps: TOTAL_LAPS,
+  cars: [],
+  player: null,
+  standings: [],
+  raceTime: 0,
+  countdownT: 0,
+  lastCount: 4,
+  now: 0,
+  flash: null,
+  frozen: false,
+  muted: false,
+  finishWait: 0,
 };
 
-const race = new Race();
-let started = false;
-let finishBannerT = 0;
+function resetField() {
+  state.cars = DRIVERS.map((d, i) => makeCar(d, i, track));
+  state.player = state.cars[0];
+  state.raceTime = 0;
+  state.finishWait = 0;
+  state.flash = null;
+  sortStandings();
+}
+
+function sortStandings() {
+  state.standings = [...state.cars].sort((a, b) => {
+    if (a.finished && b.finished) return a.finishTime - b.finishTime;
+    if (a.finished) return -1;
+    if (b.finished) return 1;
+    return raceDistance(b, track) - raceDistance(a, track);
+  });
+}
+
+function flash(text, sub, seconds) {
+  state.flash = { text, sub, until: state.now + seconds };
+}
+
+function startCountdown() {
+  resetField();
+  state.mode = 'countdown';
+  state.countdownT = 3.4;
+  state.lastCount = 4;
+  audio.unlock();
+}
+
+function onAction(action) {
+  audio.unlock();
+  if (action === 'start') {
+    if (state.mode === 'title' || state.mode === 'finished') startCountdown();
+  } else if (action === 'restart') {
+    if (state.mode === 'racing' || state.mode === 'paused' || state.mode === 'finished') startCountdown();
+  } else if (action === 'pause') {
+    if (state.mode === 'racing') state.mode = 'paused';
+    else if (state.mode === 'paused') state.mode = 'racing';
+  } else if (action === 'mute') {
+    state.muted = audio.toggleMute();
+  }
+}
+
+const input = createInput(onAction);
+
+function handleLapCross(car) {
+  const lapTime = state.raceTime - car.lapStart;
+  if (car.lap >= 1 && lapTime > 5) {
+    car.lapTimes.push(lapTime);
+    if (!car.bestLap || lapTime < car.bestLap) car.bestLap = lapTime;
+  }
+  car.lapStart = state.raceTime;
+  if (car.lapTimes.length >= TOTAL_LAPS) {
+    car.finished = true;
+    car.finishTime = state.raceTime;
+    if (car.isPlayer) {
+      audio.finishChime();
+      state.mode = 'finishing';
+      state.finishWait = 0;
+      flash('FINISH!', 'The field is still coming in…', 2.2);
+    }
+  } else {
+    car.lap += 1;
+    if (car.isPlayer) {
+      audio.lapChime();
+      flash(car.lap === TOTAL_LAPS ? 'FINAL LAP' : `LAP ${car.lap}`, '', 1.4);
+    }
+  }
+}
+
+function stepRace(dt) {
+  state.raceTime += dt;
+  const playerDist = raceDistance(state.player, track);
+  for (const car of state.cars) {
+    if (car.finished) { car.speed *= 0.98; continue; }
+    if (car.isPlayer && state.mode === 'racing') drivePlayer(car, input.read(), dt);
+    else driveAI(car, track, dt, playerDist);
+  }
+  collide(state.cars);
+  for (const car of state.cars) {
+    if (car.scrape > 0) car.scrape -= dt;
+    if (!car.finished && updateProgress(car, track)) handleLapCross(car);
+  }
+  sortStandings();
+  audio.setEngine(state.player.speed / state.player.topSpeed);
+}
+
 let lastTs = 0;
-
-const params = new URLSearchParams(location.search);
-const scene = params.get('scene');
-if (scene) setupScene(scene);
-else showTitle();
-
-function showTitle() {
-  hud.title.classList.remove('hidden');
-}
-
-function startRace() {
-  race.reset();
-  started = true;
-  finishBannerT = 0;
-  hud.title.classList.add('hidden');
-  hud.results.classList.add('hidden');
-}
-
-function setupScene(name) {
-  started = true;
-  hud.title.classList.add('hidden');
-  const L = track.totalLength;
-  if (name === 'grid') {
-    race.state = 'countdown';
-    race.countdownT = 2.6;
-  } else if (name === 'race') {
-    race.state = 'running';
-    race.raceTime = 96.4;
-    const dist = L * 0.36;
-    race.player.placeAt(dist, -14);
-    race.player.speed = 296;
-    race.player.lap = 1;
-    race.player.progress = L + dist;
-    race.player.bestLapTime = 81.3;
-    race.player.lastLapTime = 81.3;
-    race.cars[1].placeAt(dist + 150, 18);
-    race.cars[1].speed = 288;
-    race.cars[1].lap = 1;
-    race.cars[1].progress = L + dist + 150;
-    race.cars[2].placeAt(dist - 120, 22);
-    race.cars[2].speed = 302;
-    race.cars[2].lap = 1;
-    race.cars[2].progress = L + dist - 120;
-    race.cars[3].placeAt(L * 0.78, -10);
-    race.cars[3].lap = 1;
-    race.cars[3].progress = L + L * 0.78;
-    race.cars[4].placeAt(L * 0.12, 8);
-    race.cars[4].lap = 1;
-    race.cars[4].progress = L + L * 0.12;
-    race.cars[5].placeAt(dist - 320, -24);
-    race.cars[5].lap = 1;
-    race.cars[5].progress = L + dist - 320;
-    race.positions = [race.cars[3], race.cars[1], race.player, race.cars[2], race.cars[5], race.cars[4]];
-  } else if (name === 'finish' || name === 'results') {
-    race.state = 'finished';
-    race.raceTime = 251.7;
-    race.player.placeAt(L - 6, -6);
-    race.player.speed = 238;
-    race.player.lap = TOTAL_LAPS;
-    race.player.progress = L * TOTAL_LAPS - 6;
-    race.player.finished = true;
-    race.player.finishTime = 251.7;
-    race.player.bestLapTime = 81.3;
-    const others = [
-      [race.cars[3], 247.9, L * 0.42, -16],
-      [race.cars[1], 254.8, L - 210, 14],
-      [race.cars[2], 259.3, L - 420, -20],
-      [race.cars[4], null, L * 0.81, 10],
-      [race.cars[5], null, L * 0.63, -8],
-    ];
-    for (const [car, time, dist, lane] of others) {
-      car.placeAt(dist, lane);
-      car.lap = TOTAL_LAPS - (time === null ? 1 : 0);
-      car.progress = time === null ? L * (TOTAL_LAPS - 1) + dist : L * TOTAL_LAPS + dist;
-      car.finished = time !== null;
-      car.finishTime = time;
-      car.bestLapTime = 82.6;
-    }
-    race.positions = [race.cars[3], race.player, race.cars[1], race.cars[2], race.cars[4], race.cars[5]];
-    finishBannerT = name === 'finish' ? 99 : 0;
-    if (name === 'results') showResults();
-  }
-}
-
-function showResults() {
-  const rows = race.results().map((r) => {
-    const cls = r.isPlayer ? ' class="you"' : '';
-    const time = r.time === null ? `lap ${TOTAL_LAPS}` : formatTime(r.time);
-    return `<tr${cls}><td>${r.place}</td><td><span class="dot" style="background:${r.colour}"></span>${r.name}</td><td>${time}</td><td>${formatTime(r.bestLap)}</td></tr>`;
-  }).join('');
-  hud.resultsBody.innerHTML = rows;
-  hud.results.classList.remove('hidden');
-}
-
-function resize() {
-  canvas.width = innerWidth;
-  canvas.height = innerHeight;
-}
-addEventListener('resize', resize);
-resize();
-
-initInput();
-document.getElementById('start-btn').addEventListener('click', startRace);
-addEventListener('keydown', (e) => {
-  if (!started && (e.key === 'Enter' || e.key === ' ')) startRace();
-});
-
-function cameraFor(car) {
-  const look = 0.42;
-  const cx = car.x + car.vx * look;
-  const cy = car.y + car.vy * look;
-  return { x: cx - canvas.width / 2, y: cy - canvas.height / 2 };
-}
-
-function draw() {
-  const cam = cameraFor(race.player);
-  ctx.fillStyle = '#4d8a43';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.save();
-  ctx.translate(-cam.x, -cam.y);
-  drawTrack(ctx);
-  drawSkids(ctx, race.skids);
-  const sorted = [...race.cars].sort((a, b) => a.y - b.y);
-  for (const car of sorted) drawCar(ctx, car);
-  ctx.restore();
-  drawMinimap(ctx, canvas.width - 218, 16, 200, race.cars, race.player);
-}
-
-function updateHud() {
-  const p = race.player;
-  hud.pos.textContent = started ? `P${race.playerPosition()} / ${race.cars.length}` : '—';
-  hud.lap.textContent = `LAP ${Math.min(p.lap + 1, TOTAL_LAPS)} / ${TOTAL_LAPS}`;
-  hud.speed.innerHTML = `${Math.round(Math.abs(p.speed) * 0.6)}<small> km/h</small>`;
-  hud.times.textContent = started
-    ? `TIME ${formatTime(race.raceTime)} · LAST ${formatTime(p.lastLapTime)} · BEST ${formatTime(p.bestLapTime)}`
-    : '';
-  if (race.state === 'countdown' && started) hud.banner.textContent = race.countdownText;
-  else if (race.goT > 0) hud.banner.textContent = 'GO!';
-  else if (finishBannerT > 0) hud.banner.textContent = '🏁 FINISH!';
-  else if (race.state === 'running' && p.lap === TOTAL_LAPS - 1 && race.raceTime % 4 < 2.4) hud.banner.textContent = 'FINAL LAP';
-  else hud.banner.textContent = '';
-}
-
 function frame(ts) {
-  requestAnimationFrame(frame);
-  const dt = Math.min((ts - lastTs) / 1000 || 0, 1 / 30);
-  lastTs = ts;
-  if (started && !scene) {
-    const wasFinished = race.state === 'finished';
-    race.step(dt, readControls());
-    if (!wasFinished && race.state === 'finished') finishBannerT = 1.5;
-    if (finishBannerT > 0) {
-      finishBannerT -= dt;
-      if (finishBannerT <= 0) showResults();
+  const now = ts / 1000;
+  let dt = Math.min(0.033, now - (lastTs || now));
+  lastTs = now;
+  state.now = now;
+  state.blink = now;
+
+  if (!state.frozen) {
+    if (state.mode === 'countdown') {
+      state.countdownT -= dt;
+      const c = Math.ceil(state.countdownT);
+      if (c < state.lastCount && c >= 0) {
+        state.lastCount = c;
+        audio.countBeep(c === 0);
+      }
+      if (state.countdownT <= -0.7) {
+        state.mode = 'racing';
+        for (const car of state.cars) car.lapStart = 0;
+        state.raceTime = 0;
+      }
+    } else if (state.mode === 'racing') {
+      stepRace(dt);
+    } else if (state.mode === 'finishing') {
+      // Player is home; run the clock on until the whole field finishes.
+      for (let k = 0; k < 3; k++) stepRace(dt);
+      state.finishWait += dt;
+      if (state.cars.every((c) => c.finished) || state.finishWait > 14) {
+        state.mode = 'finished';
+        audio.stopEngine();
+        sortStandings();
+      }
     }
-    if (race.state === 'finished' && restartPressed()) startRace();
   }
-  draw();
-  updateHud();
+
+  renderer.draw(ctx, state);
+  requestAnimationFrame(frame);
 }
+
+// ---- deterministic screenshot scenes (?shot=grid|race|finish|results) ----
+
+function placeCar(car, progSamples, lane, speed) {
+  const n = track.samples.length;
+  const idx = ((progSamples % n) + n) % n;
+  const s = sampleAt(track, idx);
+  car.sampleIndex = idx;
+  car.progSamples = progSamples;
+  car.x = s.x - Math.sin(s.angle) * lane;
+  car.y = s.y + Math.cos(s.angle) * lane;
+  car.angle = s.angle;
+  car.speed = speed;
+  car.lateral = lane;
+}
+
+function setupShot(kind) {
+  resetField();
+  state.frozen = true;
+  const n = track.samples.length;
+  const [you, vesk, mira, okon, tallis, bruno] = state.cars;
+  if (kind === 'grid') {
+    state.mode = 'countdown';
+    state.countdownT = 2.6;
+    state.raceTime = 0;
+  } else if (kind === 'race') {
+    state.mode = 'racing';
+    state.raceTime = 51.284;
+    placeCar(you, n + Math.floor(n * 0.52), -12, 268);
+    placeCar(vesk, n + Math.floor(n * 0.565), 14, 276);
+    placeCar(mira, n + Math.floor(n * 0.47), 20, 258);
+    placeCar(okon, n + Math.floor(n * 0.40), -18, 244);
+    placeCar(tallis, n + Math.floor(n * 0.335), 8, 236);
+    placeCar(bruno, n + Math.floor(n * 0.26), -6, 224);
+    for (const car of state.cars) {
+      car.lap = 2;
+      car.lapTimes = [39.812];
+      car.bestLap = 39.812;
+      car.lapStart = 39.812;
+    }
+    you.lapTimes = [38.947]; you.bestLap = 38.947;
+    sortStandings();
+  } else if (kind === 'finish') {
+    state.mode = 'racing';
+    state.raceTime = 116.530;
+    placeCar(you, 3 * n - 26, -4, 302);
+    placeCar(vesk, 3 * n - 120, 16, 288);
+    placeCar(mira, 3 * n - 210, -16, 272);
+    placeCar(okon, 2 * n + Math.floor(n * 0.86), 10, 240);
+    placeCar(tallis, 2 * n + Math.floor(n * 0.79), -12, 231);
+    placeCar(bruno, 2 * n + Math.floor(n * 0.71), 6, 219);
+    for (const car of state.cars) {
+      car.lap = 3;
+      car.lapTimes = [38.947, 38.611];
+      car.bestLap = 38.611;
+      car.lapStart = 77.558;
+    }
+    sortStandings();
+  } else if (kind === 'results') {
+    state.mode = 'finished';
+    state.raceTime = 121.4;
+    const times = [115.209, 116.874, 118.305, 119.940, 120.618, 122.077];
+    const bests = [37.904, 38.220, 38.611, 38.845, 39.102, 39.477];
+    const order = [you, mira, vesk, okon, bruno, tallis];
+    order.forEach((car, i) => {
+      car.finished = true;
+      car.finishTime = times[i];
+      car.bestLap = bests[i];
+      car.lapTimes = [bests[i] + 0.7, bests[i] + 0.3, bests[i]];
+      car.lap = 3;
+      placeCar(car, 3 * n + 30 + i * 22, (i % 2 === 0 ? -14 : 14), 120 - i * 9);
+    });
+    sortStandings();
+  }
+}
+
+resetField();
+const shotKind = new URLSearchParams(location.search).get('shot');
+if (shotKind) setupShot(shotKind);
 requestAnimationFrame(frame);

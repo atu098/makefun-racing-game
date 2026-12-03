@@ -1,46 +1,63 @@
-// input.js — keyboard and pointer controls, read as one controls object.
-// Arrows / WASD drive, Space is the handbrake, and the on-screen pedals and
-// wheel buttons (for mice and touchscreens) feed the same state.
+// input.js — keyboard, mouse and touch controls. Arrows / WASD drive, Space is
+// the handbrake, Enter starts or restarts, P pauses. On-screen pedals appear
+// for touch: left half steers by tilt of the touch, right side is the throttle.
 
-const keys = new Set();
-const touch = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+export function createInput(onAction) {
+  const keys = new Set();
+  const touch = { throttle: 0, brake: 0, steer: 0, active: false };
 
-export function initInput() {
-  addEventListener('keydown', (e) => {
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
-    keys.add(e.key.toLowerCase());
+  window.addEventListener('keydown', (e) => {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+    if (!e.repeat && (e.code === 'Enter' || e.code === 'Space')) onAction('start');
+    if (!e.repeat && e.code === 'KeyR') onAction('restart');
+    if (!e.repeat && e.code === 'KeyP') onAction('pause');
+    if (!e.repeat && e.code === 'KeyM') onAction('mute');
+    keys.add(e.code);
   });
-  addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+  window.addEventListener('keyup', (e) => keys.delete(e.code));
+  window.addEventListener('blur', () => keys.clear());
+  window.addEventListener('mousedown', () => onAction('start'));
 
-  const bindHold = (id, on, off) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    const start = (e) => { e.preventDefault(); on(); };
-    const end = (e) => { e.preventDefault(); off(); };
-    el.addEventListener('pointerdown', start);
-    el.addEventListener('pointerup', end);
-    el.addEventListener('pointerleave', end);
-    el.addEventListener('pointercancel', end);
-  };
-  bindHold('btn-gas', () => { touch.throttle = 1; }, () => { touch.throttle = 0; });
-  bindHold('btn-brake', () => { touch.brake = 1; }, () => { touch.brake = 0; });
-  bindHold('btn-left', () => { touch.steer = -1; }, () => { if (touch.steer < 0) touch.steer = 0; });
-  bindHold('btn-right', () => { touch.steer = 1; }, () => { if (touch.steer > 0) touch.steer = 0; });
-}
+  const canvas = document.getElementById('game');
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    onAction('start');
+    touch.active = true;
+    readTouch(e);
+  }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => { e.preventDefault(); readTouch(e); }, { passive: false });
+  canvas.addEventListener('touchend', (e) => {
+    e.preventDefault();
+    if (e.touches.length === 0) { touch.throttle = 0; touch.brake = 0; touch.steer = 0; touch.active = false; }
+  }, { passive: false });
 
-export function readControls() {
-  let steer = 0;
-  if (keys.has('arrowleft') || keys.has('a')) steer -= 1;
-  if (keys.has('arrowright') || keys.has('d')) steer += 1;
-  if (touch.steer !== 0) steer = touch.steer;
+  function readTouch(e) {
+    const w = window.innerWidth;
+    touch.throttle = 0; touch.brake = 0; touch.steer = 0;
+    for (const t of e.touches) {
+      if (t.clientX > w * 0.62) touch.throttle = 1;
+      else if (t.clientX < w * 0.24) touch.brake = 1;
+      else touch.steer = t.clientX < w * 0.43 ? -1 : 1;
+    }
+  }
+
   return {
-    throttle: keys.has('arrowup') || keys.has('w') ? 1 : touch.throttle,
-    brake: keys.has('arrowdown') || keys.has('s') ? 1 : touch.brake,
-    steer,
-    handbrake: keys.has(' ') || touch.handbrake,
+    read() {
+      let throttle = 0, brake = 0, steer = 0;
+      if (keys.has('ArrowUp') || keys.has('KeyW')) throttle = 1;
+      if (keys.has('ArrowDown') || keys.has('KeyS')) brake = 1;
+      if (keys.has('ArrowLeft') || keys.has('KeyA')) steer = -1;
+      if (keys.has('ArrowRight') || keys.has('KeyD')) steer = 1;
+      if (touch.active) {
+        throttle = Math.max(throttle, touch.throttle);
+        brake = Math.max(brake, touch.brake);
+        if (touch.steer !== 0) steer = touch.steer;
+      }
+      return {
+        throttle, brake, steer,
+        handbrake: keys.has('Space'),
+        touch: touch.active,
+      };
+    },
   };
-}
-
-export function restartPressed() {
-  return keys.has('r') || keys.has('enter');
 }
